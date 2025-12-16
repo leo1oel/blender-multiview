@@ -35,18 +35,13 @@ from .semantics import home_asset_usage
 def sample_home_constraint_params():
     return dict(
         # what pct of the room floorplan should we try to fill with furniture?
-        furniture_fullness_pct=uniform(0, 0.1),
-        # furniture_fullness_pct=uniform(0.45, 0.55),
-        # furniture_fullness_pct=uniform(0.9, 1),
+        furniture_fullness_pct=uniform(0.6, 0.9),
         # how many objects in each shelving per unit of volume
-        # obj_interior_obj_pct=uniform(0.5, 1),  # uniform(0.6, 0.9),
-        obj_interior_obj_pct=uniform(0, 0.1),  # uniform(0.6, 0.9),
+        obj_interior_obj_pct=uniform(0.5, 1),  # uniform(0.6, 0.9),
         # what pct of top surface of storage furniture should be filled with objects? e.g pct of top surface of shelf
-        # obj_on_storage_pct=uniform(0.5, 1.0),
-        obj_on_storage_pct=uniform(0.9, 1),
+        obj_on_storage_pct=uniform(0.5, 1.0),
         # what pct of top surface of NON-STORAGE objects should be filled with objects? e.g pct of countertop/diningtable covered in stuff
-        # obj_on_nonstorage_pct=uniform(0.2, 1.0),
-        obj_on_nonstorage_pct=uniform(0.9, 1),
+        obj_on_nonstorage_pct=uniform(0.2, 1.0),
         # meters squared of wall art per approx meters squared of FLOOR area. TODO cant measure wall area currently.
         painting_area_per_room_area=uniform(40, 100) / 40,
         # rare objects wont even be added to the constraint graph in most homes
@@ -59,7 +54,7 @@ def sample_home_constraint_params():
 
 
 @gin.configurable
-def home_room_constraints(fast=False):
+def home_room_constraints(has_fewer_rooms=False):
     constraints = OrderedDict()
     score_terms = OrderedDict()
 
@@ -225,7 +220,7 @@ def home_room_constraints(fast=False):
         )
     )
 
-    if fast:
+    if has_fewer_rooms:
         constraints["node_gen"] = (
             rooms[Semantics.Root].all(
                 lambda r: rooms[Semantics.LivingRoom]
@@ -329,7 +324,7 @@ def home_room_constraints(fast=False):
             + public_bathroom_via_living_room(r)
         )
     )
-    if fast:
+    if has_fewer_rooms:
         node_constraint = (
             (rooms[Semantics.Entrance].count() >= 1)
             * (rooms[Semantics.StaircaseRoom].count() == 0)
@@ -356,7 +351,7 @@ def home_room_constraints(fast=False):
         .minimize(weight=5.0)
         + (
             rooms[Semantics.Kitchen].sum(
-                lambda r: (r.area() / 40).log().hinge(0, 0.4).pow(2)
+                lambda r: (r.area() / 20).log().hinge(0, 0.4).pow(2)
             )
             + rooms[Semantics.Bedroom].sum(
                 lambda r: (r.area() / 40).log().hinge(0, 0.4).pow(2)
@@ -365,13 +360,13 @@ def home_room_constraints(fast=False):
                 lambda r: (r.area() / 40).log().hinge(0, 0.4).pow(2)
             )
             + rooms[Semantics.DiningRoom].sum(
-                lambda r: (r.area() / 40).log().hinge(0, 0.4).pow(2)
+                lambda r: (r.area() / 20).log().hinge(0, 0.4).pow(2)
             )
             + rooms[Semantics.Closet].sum(
                 lambda r: (r.area() / 5).log().hinge(0, 0.4).pow(2)
             )
             + rooms[Semantics.Bathroom].sum(
-                lambda r: (r.area() / 40).log().hinge(0, 0.4).pow(2)
+                lambda r: (r.area() / 8).log().hinge(0, 0.4).pow(2)
             )
             + rooms[Semantics.Utility].sum(
                 lambda r: (r.area() / 5).log().hinge(0, 0.4).pow(2)
@@ -533,7 +528,7 @@ def home_furniture_constraints():
             .safediv(r.volume(dims=(0, 1)))
             .sub(params["furniture_fullness_pct"])
             .abs()
-            .minimize(weight=55)
+            .minimize(weight=15)
         )
     )
 

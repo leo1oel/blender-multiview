@@ -1,0 +1,19 @@
+home_room_constraints.has_fewer_rooms = False
+
+# ============================================================
+# OBJECT PLACEMENT SOLVER
+# ============================================================
+solve_objects.addition_weight_scalar = 3.0
+
+# Solver steps - higher = better placement but slower
+compose_indoors.solve_steps_large = 200
+compose_indoors.solve_steps_medium = 100
+compose_indoors.solve_steps_small = 30
+
+compose_indoors.terrain_enabled = False
+
+# ============================================================
+# GEOMETRY QUALITY (optional - adds wall/floor texture detail)
+# ============================================================
+set_displacement_mode.displacement_mode = "BUMP"
+compose_indoors.enable_ocmesh_room = True

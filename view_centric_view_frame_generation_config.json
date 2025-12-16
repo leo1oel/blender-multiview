@@ -8,5 +8,6 @@
     "sweep_max_deg": 360,
     "samples": 128,
     "resolution_x": 1024,
-    "resolution_y": 768
+    "resolution_y": 768,
+    "render_device": "GPU"
 }

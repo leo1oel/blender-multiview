@@ -1,16 +1,16 @@
 # === CLI + Visibility Aware Camera Placement Script ===
-import bpy
+import argparse
+import csv
+import json
 import math
 import os
-import numpy as np
-import argparse
-import json
-import csv
-import datetime
-from mathutils import Vector, Matrix
-from mathutils.bvhtree import BVHTree
-from bpy_extras.mesh_utils import edge_loops_from_edges
+
 import bmesh
+import bpy
+import numpy as np
+from bpy_extras.mesh_utils import edge_loops_from_edges
+from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 # === CONFIGURATION DEFAULTS ===
 default_config = {
@@ -21,8 +21,10 @@ default_config = {
     "resolution": 10,
     "samples": 128,
     "resolution_x": 1024,
-    "resolution_y": 768
+    "resolution_y": 768,
+    "render_device": "CPU",  # "CPU" 或 "GPU"
 }
+
 
 # === UTILITY FUNCTIONS (get_world_bounding_box_center_and_size, look_at_matrix, etc.) ===
 def get_world_bounding_box_center_and_size(obj):
@@ -33,6 +35,7 @@ def get_world_bounding_box_center_and_size(obj):
     diag_xy = (max_xy - min_xy).length
     return center, diag_xy
 
+
 def look_at_matrix(camera_pos, target_pos, global_up=Vector((0, 0, 1))):
     forward = (target_pos - camera_pos).normalized()
     if abs(forward.dot(global_up)) > 0.999:
@@ -42,10 +45,11 @@ def look_at_matrix(camera_pos, target_pos, global_up=Vector((0, 0, 1))):
     rot = Matrix((right, up, -forward)).transposed()
     return Matrix.Translation(camera_pos) @ rot.to_4x4()
 
+
 def clear_camera_and_data(name):
     obj = bpy.data.objects.get(name)
     if obj:
-        if obj.type == 'CAMERA':
+        if obj.type == "CAMERA":
             cam_data = obj.data
             bpy.data.objects.remove(obj, do_unlink=True)
             if cam_data.users == 0:
@@ -53,11 +57,60 @@ def clear_camera_and_data(name):
         else:
             bpy.data.objects.remove(obj, do_unlink=True)
 
+
 def create_camera(name):
     cam_data = bpy.data.cameras.new(name)
     cam_obj = bpy.data.objects.new(name, cam_data)
     bpy.context.collection.objects.link(cam_obj)
     return cam_obj
+
+
+def setup_render_device(device="CPU"):
+    """设置渲染设备 (CPU 或 GPU)
+
+    Args:
+        device: "CPU" 或 "GPU"
+    """
+    bpy.context.scene.render.engine = "CYCLES"
+
+    if device.upper() == "GPU":
+        # 尝试启用 GPU 渲染
+        try:
+            # 获取 Cycles 偏好设置
+            prefs = bpy.context.preferences.addons["cycles"].preferences
+
+            # 尝试不同的 GPU 后端
+            # Mac: METAL, Linux/Windows: CUDA, OPTIX, HIP, ONEAPI
+            for compute_type in ["METAL", "CUDA", "OPTIX", "HIP", "ONEAPI"]:
+                try:
+                    prefs.compute_device_type = compute_type
+                    prefs.get_devices()
+
+                    # 启用所有可用的 GPU 设备
+                    for device_entry in prefs.devices:
+                        if device_entry.type != "CPU":
+                            device_entry.use = True
+                            print(
+                                f"✅ 启用 GPU 设备: {device_entry.name} ({compute_type})"
+                            )
+
+                    bpy.context.scene.cycles.device = "GPU"
+                    print(f"🚀 使用 GPU 渲染 ({compute_type})")
+                    return
+                except Exception:
+                    continue
+
+            # 如果所有 GPU 后端都失败，回退到 CPU
+            print("⚠️ 无法启用 GPU，回退到 CPU 渲染")
+            bpy.context.scene.cycles.device = "CPU"
+
+        except Exception as e:
+            print(f"⚠️ GPU 设置失败: {e}，使用 CPU 渲染")
+            bpy.context.scene.cycles.device = "CPU"
+    else:
+        bpy.context.scene.cycles.device = "CPU"
+        print("🖥️ 使用 CPU 渲染")
+
 
 def get_floor_polygon_2d(obj):
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -80,6 +133,7 @@ def get_floor_polygon_2d(obj):
     verts = [mesh.vertices[i].co for i in largest_loop]
     return [Vector((v.x, v.y)) for v in verts]
 
+
 def is_point_inside_polygon_2d(point, polygon):
     x, y = point.x, point.y
     inside = False
@@ -87,15 +141,31 @@ def is_point_inside_polygon_2d(point, polygon):
     for i in range(n):
         xi, yi = polygon[i].x, polygon[i].y
         xj, yj = polygon[(i + 1) % n].x, polygon[(i + 1) % n].y
-        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 1e-10) + xi):
+        if ((yi > y) != (yj > y)) and (
+            x < (xj - xi) * (y - yi) / (yj - yi + 1e-10) + xi
+        ):
             inside = not inside
     return inside
 
+
 def is_point_inside_object_bbox(obj, point):
     corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
-    min_c = Vector((min(c.x for c in corners), min(c.y for c in corners), min(c.z for c in corners)))
-    max_c = Vector((max(c.x for c in corners), max(c.y for c in corners), max(c.z for c in corners)))
+    min_c = Vector(
+        (
+            min(c.x for c in corners),
+            min(c.y for c in corners),
+            min(c.z for c in corners),
+        )
+    )
+    max_c = Vector(
+        (
+            max(c.x for c in corners),
+            max(c.y for c in corners),
+            max(c.z for c in corners),
+        )
+    )
     return all(min_c[i] <= point[i] <= max_c[i] for i in range(3))
+
 
 def find_object_containing_point(point, object_list):
     for obj in object_list:
@@ -103,9 +173,25 @@ def find_object_containing_point(point, object_list):
             return obj
     return None
 
-def get_all_nonstructural_objects(exclude=("floor", "camera", "light", "dining-room_0", "kitchen_0", "bathroom_0", "living-room_0", "bedroom_0")):
-    return [obj for obj in bpy.data.objects
-            if obj.type == 'MESH' and not any(k in obj.name.lower() for k in exclude)]
+
+def get_all_nonstructural_objects(
+    exclude=(
+        "floor",
+        "camera",
+        "light",
+        "dining-room_0",
+        "kitchen_0",
+        "bathroom_0",
+        "living-room_0",
+        "bedroom_0",
+    ),
+):
+    return [
+        obj
+        for obj in bpy.data.objects
+        if obj.type == "MESH" and not any(k in obj.name.lower() for k in exclude)
+    ]
+
 
 def is_view_blocked(cam_loc, target_loc, min_clearance=0.5, target=None):
     """Return True if there is any object blocking the view from camera to target within min_clearance distance."""
@@ -116,11 +202,12 @@ def is_view_blocked(cam_loc, target_loc, min_clearance=0.5, target=None):
     hit, location, normal, index, hit_obj, _ = bpy.context.scene.ray_cast(
         depsgraph, cam_loc, direction, distance=distance
     )
-    if hit and hit_obj.type == 'MESH' and hit_obj != target:
+    if hit and hit_obj.type == "MESH" and hit_obj != target:
         dist_to_cam = (location - cam_loc).length
         if dist_to_cam < min_clearance:
             return True
     return False
+
 
 # === Visibility function using actual mesh ===
 def is_point_inside_mesh(pt, bvh, max_distance=1000.0):
@@ -144,6 +231,7 @@ def is_point_inside_mesh(pt, bvh, max_distance=1000.0):
 
     return intersections % 2 == 1
 
+
 def sample_mesh_volume(obj, resolution=100):
     """Sample points inside mesh volume using BVH and odd-even ray method."""
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -158,12 +246,20 @@ def sample_mesh_volume(obj, resolution=100):
     bvh = BVHTree.FromBMesh(bm)
 
     verts_world = [v.co for v in bm.verts]
-    min_c = Vector((min(v.x for v in verts_world),
-                    min(v.y for v in verts_world),
-                    min(v.z for v in verts_world)))
-    max_c = Vector((max(v.x for v in verts_world),
-                    max(v.y for v in verts_world),
-                    max(v.z for v in verts_world)))
+    min_c = Vector(
+        (
+            min(v.x for v in verts_world),
+            min(v.y for v in verts_world),
+            min(v.z for v in verts_world),
+        )
+    )
+    max_c = Vector(
+        (
+            max(v.x for v in verts_world),
+            max(v.y for v in verts_world),
+            max(v.z for v in verts_world),
+        )
+    )
 
     points = []
     xs = np.linspace(min_c.x, max_c.x, resolution)
@@ -181,15 +277,14 @@ def sample_mesh_volume(obj, resolution=100):
     eval_obj.to_mesh_clear()
     return points
 
+
 def compute_mesh_visibility_ratio(camera, obj, resolution=100):
     """Compute fraction of object volume visible in camera frustum (no occlusion)."""
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
 
     proj_mat = camera.calc_matrix_camera(
-        depsgraph,
-        x=scene.render.resolution_x,
-        y=scene.render.resolution_y
+        depsgraph, x=scene.render.resolution_x, y=scene.render.resolution_y
     )
     view_mat = camera.matrix_world.inverted()
     world_to_ndc = proj_mat @ view_mat
@@ -212,7 +307,19 @@ def compute_mesh_visibility_ratio(camera, obj, resolution=100):
 
     return visible_points / total_points
 
-def find_nearby_valid_point(original_xy, polygon, z, radius, object_list, step_deg=10, target_loc=None, min_clearance=0.5, target_obj=None, visible_threshold=0.5):
+
+def find_nearby_valid_point(
+    original_xy,
+    polygon,
+    z,
+    radius,
+    object_list,
+    step_deg=10,
+    target_loc=None,
+    min_clearance=0.5,
+    target_obj=None,
+    visible_threshold=0.5,
+):
     """Find nearest valid camera point with floor, obstacle, and visibility constraints."""
     for r in [radius * 0.1 * i for i in range(1, 11)]:
         for angle in range(0, 360, step_deg):
@@ -230,7 +337,9 @@ def find_nearby_valid_point(original_xy, polygon, z, radius, object_list, step_d
                 continue
 
             # 3️⃣ Check if view is blocked
-            if target_loc is not None and is_view_blocked(candidate, target_loc, min_clearance, target_obj):
+            if target_loc is not None and is_view_blocked(
+                candidate, target_loc, min_clearance, target_obj
+            ):
                 continue
 
             # 4️⃣ Visibility ratio constraint
@@ -245,34 +354,51 @@ def find_nearby_valid_point(original_xy, polygon, z, radius, object_list, step_d
             return candidate
     return None
 
+
 # === RENDER & LOGGING PIPELINE ===
 def render_visibility_pipeline(scene_path, output_root, room_name, config):
     bpy.ops.wm.open_mainfile(filepath=scene_path)
 
-    name_list = {"include": ["spawn_asset"], "exclude": ["carnivore", "ceilinglight", "herbivore", "pointlamp", "window", "door"]}
-    view_configs = {
-        "0": Vector((0, 1, 0)),
-        "1": Vector((0, -1, 0)),
-        "2": Vector((1, 0, 0)),
-        "3": Vector((-1, 0, 0)),
+    name_list = {
+        "include": ["spawn_asset"],
+        "exclude": [
+            "carnivore",
+            "ceilinglight",
+            "herbivore",
+            "pointlamp",
+            "window",
+            "door",
+        ],
     }
-    distance_levels_pct = [i * 0.1 for i in range(11)]
+    # 外部视角配置：相机从外部看向物体（4个方向）
+    view_configs = {
+        "0": Vector((0, 1, 0)),  # 北：相机在+Y方向，看向物体
+        "1": Vector((0, -1, 0)),  # 南：相机在-Y方向，看向物体
+        "2": Vector((1, 0, 0)),  # 东：相机在+X方向，看向物体
+        "3": Vector((-1, 0, 0)),  # 西：相机在-X方向，看向物体
+    }
+    # 5个距离级别：0%, 25%, 50%, 75%, 100%
+    distance_levels_pct = [0, 0.25, 0.5, 0.75, 1.0]
 
     target_obj_name_list = [
-        obj.name for obj in bpy.data.objects
+        obj.name
+        for obj in bpy.data.objects
         if all(k in obj.name.lower() for k in name_list["include"])
         and not any(k in obj.name.lower() for k in name_list["exclude"])
     ]
     print(room_name)
     floor_obj_name = [
-        obj.name for obj in bpy.data.objects
+        obj.name
+        for obj in bpy.data.objects
         if "floor" in obj.name.lower() and room_name in obj.name.lower()
     ][0]
 
     for target_obj_name in target_obj_name_list:
         target = bpy.data.objects.get(target_obj_name)
         floor = bpy.data.objects.get(floor_obj_name)
-        base_output_dir = bpy.path.abspath(os.path.join(output_root, f"{target_obj_name}"))
+        base_output_dir = bpy.path.abspath(
+            os.path.join(output_root, f"{target_obj_name}")
+        )
         if not target or not floor or os.path.exists(base_output_dir):
             print(f"⚠️  Skipping {base_output_dir} - already processed")
             continue
@@ -282,7 +408,7 @@ def render_visibility_pipeline(scene_path, output_root, room_name, config):
         print(f"\n🔍 Processing {target_obj_name}")
         target_center, target_diag_xy = get_world_bounding_box_center_and_size(target)
         floor_center, floor_diag_xy = get_world_bounding_box_center_and_size(floor)
-        max_factor = (floor_diag_xy / target_diag_xy)**0.5
+        max_factor = (floor_diag_xy / target_diag_xy) ** 0.5
         elevation_rad = math.radians(config["elevation_deg"])
         radius = target_diag_xy * (max_factor - config["init_distance_factor"]) * 0.2
         floor_polygon = get_floor_polygon_2d(floor)
@@ -292,12 +418,22 @@ def render_visibility_pipeline(scene_path, output_root, room_name, config):
 
         for level_idx, pct in enumerate(distance_levels_pct):
             distance_factor = (max_factor - config["init_distance_factor"]) * pct
-            distance = target_diag_xy * (distance_factor + config["init_distance_factor"])
-            level_name = f"level_{int(pct*100)}"
+            distance = target_diag_xy * (
+                distance_factor + config["init_distance_factor"]
+            )
+            level_name = f"level_{int(pct * 100)}"
             render_dir = os.path.join(base_output_dir, level_name)
             os.makedirs(render_dir, exist_ok=True)
 
-            for cam in ["camera_0_0", "camera_0_1", "camrig.0", "camera_0", "camera_1", "camera_2", "camera_3"]:
+            for cam in [
+                "camera_0_0",
+                "camera_0_1",
+                "camrig.0",
+                "camera_0",
+                "camera_1",
+                "camera_2",
+                "camera_3",
+            ]:
                 clear_camera_and_data(cam)
 
             for idx, (view_name, direction) in enumerate(view_configs.items()):
@@ -327,18 +463,26 @@ def render_visibility_pipeline(scene_path, output_root, room_name, config):
 
                 if not valid:
                     alt = find_nearby_valid_point(
-                        cam_xy, floor_polygon, cam_z, radius,
-                        obstacles, step_deg=10, target_loc=target_center, 
-                        min_clearance=config["min_clearance"], target_obj=target, 
-                        visible_threshold=config["visible_threshold"]
+                        cam_xy,
+                        floor_polygon,
+                        cam_z,
+                        radius,
+                        obstacles,
+                        step_deg=10,
+                        target_loc=target_center,
+                        min_clearance=config["min_clearance"],
+                        target_obj=target,
+                        visible_threshold=config["visible_threshold"],
                     )
                     if alt is None:
                         continue
                     cam_loc = alt
-                    
+
                 cam_tmp = create_camera("temp_vis_cam")
                 cam_tmp.matrix_world = look_at_matrix(cam_loc, target_center)
-                visibility = compute_mesh_visibility_ratio(cam_tmp, target, resolution=config["resolution"])
+                visibility = compute_mesh_visibility_ratio(
+                    cam_tmp, target, resolution=config["resolution"]
+                )
                 clear_camera_and_data(cam_tmp.name)
 
                 cam_name = f"camera_{idx}"
@@ -347,42 +491,58 @@ def render_visibility_pipeline(scene_path, output_root, room_name, config):
                 cam.scale = Vector((1, 1, 1))
 
                 bpy.context.scene.camera = cam
-                bpy.context.scene.render.engine = 'CYCLES'
-                bpy.context.scene.cycles.device = 'CPU'
+                setup_render_device(config.get("render_device", "CPU"))
                 bpy.context.scene.cycles.samples = config["samples"]
                 bpy.context.scene.cycles.use_denoising = True
                 bpy.context.scene.render.resolution_x = config["resolution_x"]
                 bpy.context.scene.render.resolution_y = config["resolution_y"]
                 bpy.context.scene.render.resolution_percentage = 100
                 bpy.context.scene.use_nodes = False
-                bpy.context.scene.render.image_settings.file_format = 'PNG'
-                bpy.context.scene.render.filepath = os.path.join(render_dir, f"frame_{view_name}.png")
+                bpy.context.scene.render.image_settings.file_format = "PNG"
+                bpy.context.scene.render.filepath = os.path.join(
+                    render_dir, f"frame_{view_name}.png"
+                )
                 try:
                     bpy.ops.render.render(write_still=True)
                 except Exception as e:
                     print(f"❌ Render failed: {e}")
 
                 cam_rot_quat = cam.matrix_world.to_quaternion()
-                log_entry.append({
-                    "level": level_name,
-                    "view": view_name,
-                    "pose": list(cam_loc),
-                    "rot": list(cam_rot_quat),
-                    "visibility": round(visibility, 4)
-                })
+                log_entry.append(
+                    {
+                        "level": level_name,
+                        "view": view_name,
+                        "pose": list(cam_loc),
+                        "rot": list(cam_rot_quat),
+                        "visibility": round(visibility, 4),
+                    }
+                )
 
+        # === 保存相机位姿 CSV ===
         csv_path = os.path.join(base_output_dir, "camera_poses.csv")
-        with open(csv_path, mode='w', newline='') as csvfile:
+        with open(csv_path, mode="w", newline="") as csvfile:
             writer = csv.writer(csvfile)
-            writer.writerow(["level", "view", "x", "y", "z", "rot_w", "rot_x", "rot_y", "rot_z", "visibility"])
+            writer.writerow(
+                [
+                    "level",
+                    "view",
+                    "x",
+                    "y",
+                    "z",
+                    "rot_w",
+                    "rot_x",
+                    "rot_y",
+                    "rot_z",
+                    "visibility",
+                ]
+            )
             for view in log_entry:
                 pose = view["pose"]
                 rotation = view["rot"]
-                writer.writerow([
-                    view["level"], view["view"],
-                    *pose, *rotation,
-                    view["visibility"]
-                ])
+                writer.writerow(
+                    [view["level"], view["view"], *pose, *rotation, view["visibility"]]
+                )
+
 
 # === MAIN ENTRY POINT ===
 def main():
@@ -390,9 +550,11 @@ def main():
     parser.add_argument("--scene_path", required=True, help="Path to .blend file")
     parser.add_argument("--output_dir", required=True, help="Output directory")
     parser.add_argument("--room_type", default="dining-room", help="Room name keyword")
-    parser.add_argument("--config", default=None, type=str, help="Path to JSON config file")
+    parser.add_argument(
+        "--config", default=None, type=str, help="Path to JSON config file"
+    )
     args = parser.parse_args()
-    
+
     my_cwd = os.getcwd()
 
     scene_path = os.path.join(my_cwd, args.scene_path)
@@ -405,6 +567,7 @@ def main():
         config.update(user_config)
 
     render_visibility_pipeline(scene_path, output_dir, args.room_type, config)
+
 
 if __name__ == "__main__":
     main()

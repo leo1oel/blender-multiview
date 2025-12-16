@@ -129,9 +129,6 @@ class RoomConstants:
                     else p.exterior.coords[:]
                 )
                 l = len(coords)
-                if l < 4:
-                    raise NotImplementedError(f"Too few coordinates for polygon: {l}")
-
                 rounded = np.round(coords / self.unit) * self.unit
                 coords = np.where(
                     np.all(np.abs(coords - rounded) < 1e-3, -1)[:, np.newaxis],
@@ -142,28 +139,20 @@ class RoomConstants:
                 diff = diff / (np.linalg.norm(diff, axis=-1, keepdims=True) + 1e-6)
                 product = (diff[[-1] + list(range(len(diff) - 1))] * diff).sum(-1)
                 valid_indices = list(range(len(coords) - 1))
-                invalid_indices = np.nonzero((product < -0.8) | (product > 1 - 1e-6))[0].tolist()
+                invalid_indices = np.nonzero((product < -0.8) | (product > 1 - 1e-6))[
+                    0
+                ].tolist()
                 if len(invalid_indices) > 0:
                     i = invalid_indices[len(invalid_indices) // 2]
                     valid_indices.remove(i)
-
-                # Ensure enough valid points remain
-                if len(valid_indices) + 1 < 4:
-                    raise NotImplementedError(f"Not enough valid coordinates after filtering: {len(valid_indices)}")
-
-                new_coords = coords[valid_indices + [valid_indices[0]]]
-                p = shapely.Polygon(new_coords)
-
+                p = shapely.Polygon(coords[valid_indices + [valid_indices[0]]])
                 if len(p.exterior.coords) == l:
                     break
-
             if not is_valid_polygon(p):
                 raise NotImplementedError("Invalid polygon")
             return orient(p)
-
         except AttributeError:
             raise NotImplementedError("Invalid multi polygon")
-
 
     def filter(self, ses, margin=None):
         margin = self.segment_margin if margin is None else margin

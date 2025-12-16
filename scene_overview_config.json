@@ -1,0 +1,14 @@
+{
+    "samples": 128,
+    "resolution_x": 1920,
+    "resolution_y": 1080,
+    "camera_height": 1.6,
+    "cam_offset_factor": 0.15,
+    "top_view_height_factor": 1.5,
+    "hide_ceiling": true,
+    "alpha_walls": 1.0,
+    "render_device": "GPU",
+    "fov_deg": 100,
+    "normal_fov_deg": 60,
+    "top_fov_deg": 90
+}
